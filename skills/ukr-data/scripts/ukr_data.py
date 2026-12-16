@@ -26,7 +26,7 @@ import re
 import sys
 from typing import Optional
 
-__version__ = '0.4.1'
+__version__ = '0.4.2'
 APOS = 'ʼ'
 
 # ════════════════════════════════════ контрольні суми ════════════════════════════════════

@@ -24,7 +24,7 @@ import statistics
 import sys
 from dataclasses import asdict, dataclass
 
-__version__ = '0.4.1'
+__version__ = '0.4.2'
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 RULES_FILE = os.path.join(os.path.dirname(HERE), 'rules', 'tells.txt')
