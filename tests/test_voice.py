@@ -1,4 +1,5 @@
 """Офлайн-тести ukr-voice: розмітка, запити до Gemini, сценарії, пресети. Мережа й моделі не потрібні."""
+import argparse
 import json
 import os
 import tempfile
@@ -144,6 +145,85 @@ class CliHelpersTest(unittest.TestCase):
         V.concat_wavs([a, a], out, gap=0.01)
         with wave.open(out) as w:
             self.assertEqual(w.getnframes(), 240 * 2 + 240)
+
+
+class LibraryTest(unittest.TestCase):
+    """Бібліотека голосів для клонів OmniVoice: проби, затвердження, пресети, вибір рушія."""
+
+    def setUp(self):
+        self.old = (V.LIBRARY, V.PRESETS, V.omni_installed, G.find_key)
+        V.LIBRARY = tempfile.mkdtemp()
+        V.PRESETS = os.path.join(V.LIBRARY, 'немає.json')
+
+    def tearDown(self):
+        V.LIBRARY, V.PRESETS, V.omni_installed, G.find_key = self.old
+
+    def take(self, vid, delivery='основна', n=1, match=0.98, source=None):
+        d = os.path.join(V.LIBRARY, vid, 'takes')
+        os.makedirs(d, exist_ok=True)
+        open(os.path.join(d, f'{delivery}-{n}.wav'), 'wb').write(G.pcm_to_wav(b'\x00\x00' * 2400))
+        json.dump({'text': 'Тебе вже нема в полотні.', 'match': match,
+                   'source': source or {'engine': 'gemini', 'voice': 'Rasalgethi', 'style': 'old, hoarse'}},
+                  open(os.path.join(d, f'{delivery}-{n}.json'), 'w', encoding='utf-8'), ensure_ascii=False)
+        V.save_voice(vid, V.load_voice(vid) or {'id': vid, 'kind': 'synthetic', 'deliveries': {}})
+
+    def approve(self, vid, delivery=None, force=False):
+        V.cmd_approve(argparse.Namespace(id=vid, delivery=delivery, take=None, force=force))
+
+    def test_approve_makes_presets_for_each_delivery(self):
+        self.take('нестор')
+        self.take('нестор', 'сумно')
+        self.approve('нестор')
+        self.approve('нестор', 'сумно')
+        p = V.library_presets()
+        self.assertEqual(set(p), {'нестор', 'нестор/сумно'})
+        self.assertTrue(os.path.exists(p['нестор']['omnivoice']['ref']))
+        self.assertEqual(p['нестор']['omnivoice']['ref_text'], 'Тебе вже нема в полотні.')
+        self.assertEqual(p['нестор/сумно']['gemini']['voice'], 'Rasalgethi')
+
+    def test_low_whisper_match_is_refused(self):
+        self.take('нестор', match=0.8)
+        with self.assertRaises(SystemExit):
+            self.approve('нестор')
+        self.approve('нестор', force=True)
+        self.assertIn('нестор', V.library_presets())
+
+    def test_person_recording_needs_consent(self):
+        rec = os.path.join(V.LIBRARY, 'rec.wav')
+        open(rec, 'wb').write(G.pcm_to_wav(b'\x00\x00' * 2400))
+        a = argparse.Namespace(id='я', delivery=None, file=rec, consent=None, synthetic=None, voice=None,
+                               style=None, name=None, gender=None, model=None, no_cache=False, text='Привіт')
+        with self.assertRaises(SystemExit):
+            V.cmd_clone(a)
+        self.assertFalse(os.path.exists(os.path.join(V.LIBRARY, 'я')))
+
+    def test_voice_name_is_a_folder_name(self):
+        for bad in ('../x', 'a/b', ''):
+            with self.assertRaises(SystemExit):
+                V.voice_dir(bad)
+        self.assertTrue(V.voice_dir('нестор-2').endswith('нестор-2'))
+
+    def test_engine_and_params_for_library_voice(self):
+        self.take('нестор')
+        self.approve('нестор')
+        G.find_key = lambda: ('key', 'test')
+        V.omni_installed = lambda: True
+        self.assertEqual(V.pick_engine('auto', {'voice': 'нестор'}), 'omnivoice')
+        r = V.resolve({'voice': 'нестор', 'speed': 0.95, 'steps': 16}, 'omnivoice')
+        self.assertEqual((r['voice'], r['speed'], r['steps']), ('нестор', 0.95, 16))
+        V.omni_installed = lambda: False                  # клону нема на чому запустити — тим самим голосом Gemini
+        self.assertEqual(V.pick_engine('auto', {'voice': 'нестор'}), 'gemini')
+        self.assertEqual(V.resolve({'voice': 'нестор'}, 'gemini')['voice'], 'Rasalgethi')
+
+    def test_pause_segments(self):
+        # «/ // ///» стають розділовими знаками (окремий прохід моделі дорогий), ріже лише точна пауза [0.5]
+        self.assertEqual(M.pause_segments('(сумно) Там *троє*. / Теплі. // [0.5] Одна.'),
+                         [('Там троє. Теплі.', 0.5), ('Одна.', 0.0)])
+        self.assertEqual(M.pause_segments('Грай, старий / Я почекаю /// Іди // далі'),
+                         [('Грай, старий, Я почекаю… Іди… далі', 0.0)])
+        # наголос: OmniVoice слухається знака U+0301 (сліпий тест: «то́рбі» 2/2, без знака 0/2)
+        self.assertEqual(M.pause_segments('У то+рбі / *кі+нчик*', stress=True), [('У то\u0301рбі, кі\u0301нчик', 0.0)])
+        self.assertEqual(M.pause_segments('У то+рбі'), [('У торбі', 0.0)])
 
 
 if __name__ == '__main__':

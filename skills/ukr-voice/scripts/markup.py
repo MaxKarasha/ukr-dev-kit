@@ -138,13 +138,50 @@ def to_gemini(text: str) -> list:
     return merged
 
 
-def plain(text: str) -> str:
-    """Текст без розмітки — для субтитрів і перевірки розбірливості."""
+def plain(text: str, stress: bool = False) -> str:
+    """Текст без розмітки — для субтитрів і перевірки розбірливості.
+    stress=True — ручний наголос «за+мок» лишається знаком наголосу «за́мок» (для OmniVoice: модель його слухається)."""
     t = re.sub(r'\((?:' + '|'.join(EMOTIONS + list(ALIASES)) + r')\)', ' ', text, flags=re.I)
     t = re.sub(r'\[\d+(?:[.,]\d+)?\]|/{1,3}', ' ', t)
     t = re.sub(r'\{(?:[^:{}]+):', '', t).replace('}', '')
+    if stress:
+        t = re.sub(f'([{VOWELS}])\\+', '\\1' + ACUTE, t)
     t = t.replace('*', '').replace('~', '').replace('+', '')
     return re.sub(r'\s+', ' ', t).strip()
+
+
+_SEC = re.compile(r'\[(\d+(?:[.,]\d+)?)\]')
+_SLASH = {1: ',', 2: '.', 3: '…'}
+
+
+def _slashes_to_punct(text: str) -> str:
+    """«/ // ///» → «, . …»: рушій без розмітки (OmniVoice) робить паузу сам; знак не дублюємо."""
+    def rep(m):
+        before = text[:m.start()].rstrip()
+        if before and before[-1] in '.,!?…:;—-':
+            return ' '
+        mark = _SLASH[len(m[1])]
+        after = text[m.end():].lstrip()
+        return ('…' if mark == '.' and after[:1].islower() else mark) + ' '   # крапка — лише перед новим реченням
+    return re.sub(r'\s*(/{1,3})', rep, text)
+
+
+def pause_segments(text: str, stress: bool = False) -> list:
+    """Розмічений текст → [(чистий текст, пауза після, с)] для рушіїв без розмітки (OmniVoice).
+    Ріже лише на точних паузах [0.6]: кожен шматок — окремий прохід моделі, а він дорогий."""
+    raw, pos = [], 0
+    for m in _SEC.finditer(text):
+        raw.append((plain(_slashes_to_punct(text[pos:m.start()]), stress), float(m[1].replace(',', '.'))))
+        pos = m.end()
+    raw.append((plain(_slashes_to_punct(text[pos:]), stress), 0.0))
+    res = []
+    for t, sec in raw:
+        t = t.lstrip(',. ')
+        if t:
+            res.append((t, sec))
+        elif res:
+            res[-1] = (res[-1][0], res[-1][1] + sec)
+    return res
 
 
 def split_sentences(text: str, limit: int) -> list:
